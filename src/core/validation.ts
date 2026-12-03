@@ -4,6 +4,8 @@ export function validateFields(fields: Field[], values: Parameters) {
   for (const field of fields) {
     const value = values[field.key]
     if (field.type === 'number') {
+      // 可留空字段（如漏测的纸样行位置）允许空串或 null，落库时统一归一为 null。
+      if (field.optional && (value === '' || value === null || value === undefined)) continue
       if (typeof value !== 'number' || !Number.isFinite(value)) return field.label + '需要填写有效数值。'
       if (field.min !== undefined && value < field.min) return field.label + '应至少为 ' + field.min + '。'
       if (field.max !== undefined && value > field.max) return field.label + '应至多为 ' + field.max + '。'

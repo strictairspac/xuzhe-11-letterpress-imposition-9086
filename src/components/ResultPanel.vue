@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import type { Result } from '../core/types'
+import { plateLines } from '../domain/plates'
 import PlotPanel from './PlotPanel.vue'
 import MetricsStrip from './MetricsStrip.vue'
+import ReconcileBoard from './ReconcileBoard.vue'
+import PlateLedger from './PlateLedger.vue'
 defineProps<{ result: Result }>()
 </script>
 
 <template>
   <div class="result-stack" data-testid="result">
     <section class="panel"><h2>{{ result.headline }}</h2><p>{{ result.summary }}</p><MetricsStrip :metrics="result.metrics" /></section>
+    <ReconcileBoard v-if="result.reconcile" :result="result.reconcile" :plates="plateLines" />
+    <PlateLedger v-if="result.reconcile" :result="result.reconcile" :plates="plateLines" />
     <section class="panel"><PlotPanel :plot="result.plot" />
       <ul class="findings"><li v-for="finding in result.findings" :key="finding.id">
         <div><h3>{{ finding.title }}</h3><p>{{ finding.detail }}</p></div><StatusPill :tone="finding.tone">{{ finding.value }}</StatusPill>

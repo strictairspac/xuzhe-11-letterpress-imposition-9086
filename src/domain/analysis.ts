@@ -1,61 +1,101 @@
 import type { Item, Parameters, Result } from '../core/types'
-import { chooseLead, gauges, type LeadStock } from './packing'
+import { reconcile, type ProofRow, type ReconcileResult } from './reconciliation'
+import { plateLines } from './plates'
 
-const integer = (value: unknown) => Math.max(0, Math.round(Number(value) || 0))
-
-function rowWidth(value: unknown): number | null {
-  const sizes = String(value).trim().split(/[,，\s]+/).map(Number)
-  if (!sizes.length || sizes.some(size => !Number.isSafeInteger(size) || size <= 0 || size > 600)) return null
-  return sizes.reduce((sum, size) => sum + size, 0)
+const integer = (value: unknown) => {
+  const number = Number(value)
+  return Number.isFinite(number) ? Math.round(number) : null
 }
 
-export function evaluate(items: Item[], parameters: Parameters): Result {
-  const line = Math.min(600, integer(parameters.line))
-  const gap = integer(parameters.gap)
-  const available: LeadStock = [integer(parameters.large), integer(parameters.medium), integer(parameters.small)]
-  const queue = [...items].sort((a, b) => integer(a.values.order) - integer(b.values.order) || a.id.localeCompare(b.id))
-  const findings: Result['findings'] = []
-  const marks: Result['plot']['marks'] = []
-  let perfect = 0
-  let conflicts = 0
-  let loose = 0
-  for (const item of queue) {
-    const body = rowWidth(item.values.widths)
-    if (body === null) {
-      conflicts += 1
-      findings.push({ id: item.id, title: item.name, detail: '字粒宽度须录为正整数，且每粒在 600 点以内。', value: '待修正', tone: 'warn' })
+// 纸样实测行从录入记录里取出；漏测的位置归一为 null。
+export function toProofRows(items: Item[]): { rows: ProofRow[]; invalid: Item[] } {
+  const rows: ProofRow[] = []
+  const invalid: Item[] = []
+  for (const item of items) {
+    const order = integer(item.values.order)
+    const width = integer(item.values.width)
+    const rawPosition = item.values.position
+    const position = rawPosition === '' || rawPosition === null || rawPosition === undefined ? null : integer(rawPosition)
+    if (order === null || order <= 0 || width === null || width <= 0 || (position !== null && position < 0)) {
+      invalid.push(item)
       continue
     }
-    const full = body + integer(item.values.spaces) * gap
-    if (full > line) {
-      conflicts += 1
-      findings.push({ id: item.id, title: item.name, detail: `字粒加最小留白已占 ${full} 点，需换字粒或版框。`, value: `超 ${full - line} 点`, tone: 'warn' })
-      marks.push({ label: item.name, value: full, limit: line, group: '超版' })
-      continue
-    }
-    const fit = chooseLead(line - full, available)
-    const residual = line - full - fit.used
-    available[0] -= fit.pieces[0]
-    available[1] -= fit.pieces[1]
-    available[2] -= fit.pieces[2]
-    if (!residual) perfect += 1
-    loose += residual
-    const picked = fit.pieces.flatMap((count, index) => count ? [`${gauges[index]} 点 × ${count}`] : []).join('、')
-    findings.push({
-      id: item.id, title: item.name, detail: `字粒与最少留白 ${full} 点 · ${picked || '无需额外空铅'}`,
-      value: residual ? `余 ${residual} 点` : '齐版', tone: residual ? 'warn' : 'good',
-    })
-    marks.push({ label: item.name, value: full + fit.used, limit: line, group: residual ? '待补' : '齐版' })
+    rows.push({ id: item.id, order, name: item.name, width, position })
   }
+  return { rows, invalid }
+}
+
+function verdictText(verdict: ReconcileResult['rows'][number]['verdict']) {
+  if (verdict === 'confirmed') return '已认行'
+  if (verdict === 'ambiguous') return '待定'
+  return '冲突'
+}
+
+export function evaluate(items: Item[], _parameters: Parameters = {}): Result {
+  const { rows, invalid } = toProofRows(items)
+  const findings: Result['findings'] = []
+  for (const item of invalid) {
+    findings.push({ id: item.id, title: item.name, detail: '纸样行序与印迹宽度须为正整数，行位置留空表示漏测。', value: '待修正', tone: 'warn' })
+  }
+
+  if (!rows.length) {
+    return {
+      headline: invalid.length ? '纸样测量待修正' : '尚无纸样实测行',
+      summary: '在纸样行清单录入各行的印迹宽度；量不到位置时可留空，对账时与其他行共用一个偏移。',
+      metrics: [
+        { label: '实测行数', value: '0', detail: '参与配对的纸样行' },
+        { label: '已认行', value: '0', detail: '在全部配法中都指向同一版线' },
+        { label: '版线', value: `${plateLines.length} 条`, detail: '锁版时记下位置与宽度' },
+        { label: '整体偏移', value: '—', detail: '版线位置减实测行位置' },
+      ],
+      findings,
+      plot: { title: '各行实测印迹宽度', unit: '点', variant: 'bars', marks: [] },
+    }
+  }
+
+  const outcome = reconcile(rows, plateLines)
+  const confirmed = outcome.rows.filter(row => row.verdict === 'confirmed').length
+  const ambiguous = outcome.rows.filter(row => row.verdict === 'ambiguous').length
+  const conflicts = outcome.rows.filter(row => row.verdict === 'conflict').length + invalid.length
+
+  for (const entry of outcome.rows) {
+    findings.push({
+      id: entry.row.id,
+      title: `${entry.row.name}（纸样第 ${entry.row.order} 行）`,
+      detail: entry.reason,
+      value: entry.plate ? `${verdictText(entry.verdict)} · ${entry.plate.id}` : verdictText(entry.verdict),
+      tone: entry.verdict === 'confirmed' ? 'good' : 'warn',
+    })
+  }
+
+  // 旧版条形图只保留认行数概览；位置与宽度的区间对照由认行配对板按刻度绘制。
+  const marks = outcome.rows.map(entry => ({
+    label: entry.row.id,
+    value: entry.row.width,
+    limit: entry.plate?.width,
+    group: entry.verdict === 'confirmed' ? '已认行' : entry.verdict === 'ambiguous' ? '待定' : '冲突',
+  }))
+
+  const headline = !outcome.solvable
+    ? '对账无解：已撤掉全部认行'
+    : ambiguous
+      ? `${ambiguous} 行存在多种配法，只认能唯一归位的实测行`
+      : `${confirmed} 条实测行全部认行`
+  const summary = outcome.solvable
+    ? `实测行按纸样行序与登版顺序配对，等宽版线不可复用；量到位置的行共用偏移 ${outcome.offset ?? '—'} 点，共枚举配法 ${outcome.matchCount} 种。`
+    : '没有覆盖全部实测行的完整配法：所有认行已撤回，请补量位置或核对印迹宽度后重算。'
+
   return {
-    headline: !items.length ? '尚无版线' : conflicts ? `${conflicts} 行需换字粒或改版` : loose ? '余量需要补铅' : '本版每行均已齐宽',
-    summary: `版框净宽 ${line} 点，依次锁定登版顺序并扣除共享空铅库存。`,
+    headline,
+    summary,
     metrics: [
-      { label: '齐版行数', value: `${perfect} / ${items.length}`, detail: '填平版框净宽的行数' },
-      { label: '待补松动', value: `${loose} 点`, detail: '排除超宽后的剩余缺量' },
-      { label: '盘中余量', value: `${available[2]} / ${available[1]} / ${available[0]}`, detail: '3 点 / 5 点 / 8 点空铅片' },
+      { label: '实测行数', value: `${rows.length}`, detail: '按纸样行序参与配对' },
+      { label: '已认行', value: `${confirmed} / ${rows.length}`, detail: '所有配法均指向同一版线' },
+      { label: '待定/冲突', value: `${ambiguous} / ${conflicts}`, detail: `待定 ${ambiguous} 行 · 冲突 ${conflicts} 行（含待修正 ${invalid.length} 行）` },
+      { label: '整体偏移', value: outcome.offset === null ? '无解' : `${outcome.offset} 点`, detail: '量到位置的行共用' },
     ],
     findings,
-    plot: { title: '各行锁版后的实际宽度', unit: '点', variant: 'bars', marks },
+    plot: { title: '各行实测印迹宽度与等宽版线', unit: '点', variant: 'bars', marks },
+    reconcile: outcome,
   }
 }

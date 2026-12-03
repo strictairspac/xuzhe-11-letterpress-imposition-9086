@@ -20,8 +20,8 @@ const visible = computed(() => matchingRecords(app.state.items, query.value, gro
 
 <template>
   <main>
-    <SectionHead :title="meta.modules[1]" hint="筛选本批资料。演算可直接引用这里的记录。">
-      <AppButton v-if="editable" primary @click="edited = emptyRecord(fields)">新增记录</AppButton>
+    <SectionHead :title="meta.modules[1]" hint="录入纸样各行的印迹宽度与行位置；位置漏测可留空，已存测量随浏览器存储自动恢复。">
+      <AppButton v-if="editable" primary @click="edited = emptyRecord(fields)">新增测量</AppButton>
     </SectionHead>
     <section class="panel">
       <div class="filters">

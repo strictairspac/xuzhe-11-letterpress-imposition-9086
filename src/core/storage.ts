@@ -1,7 +1,8 @@
 import { meta } from './workspace'
 import type { State } from './types'
 
-const key = meta.slug + ':workspace:v1'
+// v2：纸样对账工作区。v1 的旧版配宽数据结构不兼容，直接回退到种子数据。
+const key = meta.slug + ':workspace:v2'
 
 export function readState(): State | undefined {
   try {
